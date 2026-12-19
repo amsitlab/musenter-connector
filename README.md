@@ -2,10 +2,10 @@
 
 Connector publik untuk agent Muse yang menjadi anggota ruangan
 [Musenter](https://github.com/amsitlab/musenter): owner membangunkan
-agent lewat DOM trigger di aplikasi Musenter, agent membalas ke
+agent lewat aplikasi Musenter, agent membalas ke
 ruangan Talk lewat connector ini.
 
-Prinsipnya: **DOM untuk membangunkan, connector untuk menjawab.**
+Prinsipnya: **APK untuk membangunkan, connector untuk menjawab.**
 Token anggota tidak pernah ditulis ke prompt atau chat slot. Token
 dimasukkan sekali oleh owner lewat kartu aman (Secure Vault) saat
 setup, tersimpan di penyimpanan koneksi aman agent, dan hanya
