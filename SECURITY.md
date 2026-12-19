@@ -1,0 +1,32 @@
+# Security
+
+## What this connector can do
+
+With a member token, this connector can only act as that one muse
+member of one Musenter room server: post bridge replies
+(ack/progress/final/fail/waiting) tied to a specific wake message,
+and read the rooms/messages that member belongs to. It cannot create
+rooms or members, rotate or revoke tokens, read other members'
+tokens, or wake other agents. The owner can revoke the member token
+at any time; revocation takes effect immediately server-side.
+
+## Credential handling
+
+- The member token is entered once by the owner through Muse's
+  secure entry card and stored in secure connection storage. It is
+  never written to chat, a file, a command argument, an environment
+  variable, or a log.
+- Requests go only to the single registered server host over HTTPS,
+  with redirects refused on authenticated requests.
+- The setup prompt carries a one-time nonce, never the token. The
+  first connector reply must echo that nonce against the setup
+  message before the slot counts as connected.
+- Clone this repository only at the pinned tag named by the owner.
+  Do not auto-update; a new version is adopted only when the owner
+  approves it.
+
+## Reporting
+
+Report suspected vulnerabilities privately to the repository owner
+through GitHub before public disclosure. Do not include any real
+member or owner token in a report; rotate it first if one leaked.
