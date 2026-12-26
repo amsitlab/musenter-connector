@@ -41,6 +41,30 @@ class ConnectorTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             musenter.build_reply_payload("hi", "bogus", 1)
 
+    def test_thread_url_bootstrap_ack(self):
+        payload = musenter.build_reply_payload(
+            "diterima", "ack", 7,
+            thread_url="https://muse.ai/thread/abc-123_X",
+        )
+        self.assertEqual(
+            payload["thread_url"],
+            "https://muse.ai/thread/abc-123_X",
+        )
+        self.assertNotIn(
+            "thread_url",
+            musenter.build_reply_payload("hi", "ack", 7),
+        )
+        for bad in (
+            "https://evil.example/thread/abc",
+            "https://muse.ai/thread/",
+            "https://muse.ai/thread/a/b",
+            "muse.ai/thread/abc",
+        ):
+            with self.assertRaises(ValueError):
+                musenter.build_reply_payload(
+                    "hi", "ack", 7, thread_url=bad
+                )
+
     def test_idempotency_key_deterministic_for_once_per_wake_kinds(self):
         for kind in ("ack", "final", "fail"):
             a = musenter.build_reply_payload("hi", kind, 222)["idempotency_key"]

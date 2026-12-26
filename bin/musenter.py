@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""Musenter connector v0.1.
+"""Musenter connector v0.2.
 
 Supports only what the current Musenter server handles:
   GET  /v1/rooms
   GET  /v1/rooms/:id/members
   GET  /v1/rooms/:id/messages?after=<id>
   GET  /v1/rooms/:id/delivery?after=<messageId>
-  POST /v1/bridge/reply {body, kind, reply_to, idempotency_key}
+  POST /v1/bridge/reply {body, kind, reply_to, idempotency_key,
+                           thread_url?}
 
 Token handling, two modes:
 - Muse agents (default): the member token is registered as a secure
@@ -29,7 +30,7 @@ import urllib.parse
 import urllib.request
 import uuid
 
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 KINDS = ("ack", "progress", "final", "fail", "waiting")
 # Once-per-wake kinds get a deterministic idempotency key so a retry
 # after a crash cannot duplicate the reply. Progress/waiting may
@@ -67,20 +68,35 @@ def default_idempotency_key(kind, reply_to):
     return f"wake-{int(reply_to)}-{kind}-{uuid.uuid4().hex[:8]}"
 
 
-def build_reply_payload(body, kind, reply_to, idempotency_key=None):
+THREAD_URL_RE = __import__("re").compile(
+    r"^https://muse\.ai/thread/[A-Za-z0-9_-]{1,80}$"
+)
+
+
+def build_reply_payload(
+    body, kind, reply_to, idempotency_key=None, thread_url=None
+):
     if kind not in KINDS:
         raise ValueError(f"kind must be one of {KINDS}")
     if not body or not str(body).strip():
         raise ValueError("body required")
     if reply_to is None or int(reply_to) <= 0:
         raise ValueError("reply_to required: a reply must name its wake message")
-    return {
+    payload = {
         "body": body,
         "kind": kind,
         "reply_to": int(reply_to),
         "idempotency_key": idempotency_key
         or default_idempotency_key(kind, reply_to),
     }
+    if thread_url is not None:
+        if not THREAD_URL_RE.match(str(thread_url).strip()):
+            raise ValueError(
+                "thread_url must look like "
+                "https://muse.ai/thread/<id>"
+            )
+        payload["thread_url"] = str(thread_url).strip()
+    return payload
 
 
 def read_token_file(path):
@@ -179,11 +195,16 @@ class MusenterClient:
             "GET", f"/v1/rooms/{room}/delivery?after={int(after)}"
         )
 
-    def reply(self, kind, reply_to, body, idempotency_key=None):
+    def reply(
+        self, kind, reply_to, body, idempotency_key=None,
+        thread_url=None
+    ):
         return self.request(
             "POST",
             "/v1/bridge/reply",
-            build_reply_payload(body, kind, reply_to, idempotency_key),
+            build_reply_payload(
+                body, kind, reply_to, idempotency_key, thread_url
+            ),
         )
 
 
@@ -193,7 +214,7 @@ def pathlib_read(path):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Musenter connector v0.1")
+    parser = argparse.ArgumentParser(description="Musenter connector v0.2")
     parser.add_argument(
         "--base-url",
         default=os.environ.get("MUSENTER_SERVER", ""),
@@ -225,6 +246,11 @@ def main(argv=None):
     body.add_argument("--body-file", metavar="PATH|-",
                       help="read reply body from file, or stdin with -")
     p.add_argument("--idempotency-key")
+    p.add_argument(
+        "--thread-url",
+        help="this side thread's URL, bootstrap ack only: "
+        "https://muse.ai/thread/<id>",
+    )
     args = parser.parse_args(argv)
 
     if args.cmd == "reply" and args.body_file:
@@ -248,7 +274,8 @@ def main(argv=None):
         status, body = client.delivery(args.room_id, args.after)
     else:
         status, body = client.reply(
-            args.kind, args.reply_to, args.body, args.idempotency_key
+            args.kind, args.reply_to, args.body,
+            args.idempotency_key, args.thread_url
         )
     print(json.dumps(
         {"status": status, **(body if isinstance(body, dict) else {"body": body})},
