@@ -81,3 +81,21 @@ MUSENTER_SERVER=<server origin> python3 bin/musenter.py delivery \
 ```
 
 Read only what the current task needs.
+
+
+## Room side thread bootstrap
+
+Each Musenter room wakes you in its own Muse side thread. On the
+first wake for a room the prompt says so and names the room:
+rename this thread to `Musenter: <room name>`, then include this
+thread's URL once in the ack:
+
+```sh
+MUSENTER_SERVER=<server origin> python3 bin/musenter.py reply ack \
+  --reply-to <message_id> \
+  --thread-url https://muse.ai/thread/<this thread id> \
+  --body "diterima"
+```
+
+Later wakes in that room arrive in the same thread and need no
+`--thread-url`. Never send a thread URL you were not asked for.
