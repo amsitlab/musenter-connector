@@ -7,12 +7,12 @@ Supports only what the current Musenter server handles:
   GET  /v1/rooms/:id/messages?after=<id>
   GET  /v1/rooms/:id/delivery?after=<messageId>
   POST /v1/bridge/reply {body, kind, reply_to, idempotency_key,
-                           thread_url?, quota?}
+                           thread_url?, quota_info?}
 
 Quota piggyback: a `final` reply best-effort runs the local
 `subscription-status status` command, parses only numbers out of
 its output (percentages and reset times, in order, without relying
-on labels in any language), and attaches them as a `quota`
+on labels in any language), and attaches them as a `quota_info`
 snapshot. The raw output is never printed, logged, or sent; the
 agent does not read it. Any quota failure, timeout, or parse
 error simply sends the final without a snapshot: quota must
@@ -53,12 +53,12 @@ DETERMINISTIC_KINDS = ("ack", "final", "fail")
 
 # --- Quota snapshot -------------------------------------------------
 # Contract with the server: on `final`, attach
-#   quota: {weekly_remaining_pct, weekly_reset_at,
+#   quota_info: {weekly_remaining_pct, weekly_reset_at,
 #           session_remaining_pct, session_reset_at}
 # Percentages are remaining (0-100), resets are epoch seconds UTC.
 # Any field may be null when the local output does not carry it
 # (for example the additional-token bucket has no reset line);
-# the whole `quota` field is omitted when nothing parsed.
+# the whole `quota_info` field is omitted when nothing parsed.
 #
 # Parsing is language-neutral, following the quota probe: labels
 # are never matched. Percentages in order are weekly, then the
@@ -368,7 +368,7 @@ def build_reply_payload(
     # field, never a reason to reject the reply itself.
     snapshot = _normalize_quota(quota)
     if snapshot is not None:
-        payload["quota"] = snapshot
+        payload["quota_info"] = snapshot
     return payload
 
 
@@ -565,7 +565,7 @@ def main(argv=None):
     # Never echo a quota snapshot back into the agent's context,
     # even if the server returns one: quota is for the owner UI.
     if isinstance(body, dict):
-        body = {k: v for k, v in body.items() if k != "quota"}
+        body = {k: v for k, v in body.items() if k not in ("quota_info", "quota")}
     print(json.dumps(
         {"status": status, **(body if isinstance(body, dict) else {"body": body})},
         ensure_ascii=False,

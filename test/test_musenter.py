@@ -367,7 +367,8 @@ class QuotaPiggybackTest(unittest.TestCase):
         client = self.client(opener, lambda: dict(self.SNAPSHOT))
         status, _ = client.reply("final", 222, "done")
         self.assertEqual(status, 200)
-        self.assertEqual(self.sent(opener)["quota"], self.SNAPSHOT)
+        self.assertEqual(self.sent(opener)["quota_info"], self.SNAPSHOT)
+        self.assertNotIn("quota", self.sent(opener))
 
     def test_only_final_fetches_quota(self):
         calls = []
@@ -380,7 +381,7 @@ class QuotaPiggybackTest(unittest.TestCase):
         client = self.client(opener, fetcher)
         for kind in ("ack", "progress", "fail", "waiting"):
             client.reply(kind, 222, "x")
-            self.assertNotIn("quota", self.sent(opener))
+            self.assertNotIn("quota_info", self.sent(opener))
         self.assertEqual(calls, [])
 
     def test_quota_failure_never_blocks_final(self):
@@ -393,7 +394,7 @@ class QuotaPiggybackTest(unittest.TestCase):
             client = self.client(opener, fetcher)
             status, _ = client.reply("final", 222, "done")
             self.assertEqual(status, 200)
-            self.assertNotIn("quota", self.sent(opener))
+            self.assertNotIn("quota_info", self.sent(opener))
 
     def test_payload_normalizes_quota_and_drops_extra_keys(self):
         payload = musenter.build_reply_payload(
@@ -406,7 +407,7 @@ class QuotaPiggybackTest(unittest.TestCase):
                 "raw": "must not be sent",
             },
         )
-        self.assertEqual(payload["quota"], {
+        self.assertEqual(payload["quota_info"], {
             "weekly_remaining_pct": 57.5,
             "weekly_reset_at": 1798992420,
             "session_remaining_pct": None,
@@ -421,7 +422,7 @@ class QuotaPiggybackTest(unittest.TestCase):
                 pass
 
             def reply(self, *args):
-                return 200, {"ok": True, "quota": snapshot}
+                return 200, {"ok": True, "quota_info": snapshot}
 
         original_client = musenter.MusenterClient
         original_token = musenter.read_token_file

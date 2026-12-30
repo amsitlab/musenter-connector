@@ -72,7 +72,7 @@ Rules:
 ## Quota snapshot on final
 
 A `final` reply automatically carries a best-effort quota snapshot
-(`quota: {weekly_remaining_pct, weekly_reset_at,
+(`quota_info: {weekly_remaining_pct, weekly_reset_at,
 session_remaining_pct, session_reset_at}`; percentages remaining
 0-100, resets as epoch seconds UTC, any field may be null). The
 helper runs the local `subscription-status status` command itself
