@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Musenter connector v0.3.
+"""Musenter connector v0.3.1.
 
 Supports only what the current Musenter server handles:
   GET  /v1/rooms
@@ -12,12 +12,18 @@ Supports only what the current Musenter server handles:
 Quota piggyback: a `final` reply best-effort runs the local
 `subscription-status status` command, parses only numbers out of
 its output (percentages and reset times, in order, without relying
-on labels in any language), and attaches them as a `quota_info`
-snapshot. The raw output is never printed, logged, or sent; the
-agent does not read it. Any quota failure, timeout, or parse
-error simply sends the final without a snapshot: quota must
-never fail or materially delay the reply, and is never retried.
-Set MUSENTER_QUOTA=0 in the environment to opt out entirely.
+on labels in any language, plus the additional-token amount left
+converted to an integer token count), and attaches them as a
+`quota_info` snapshot. The raw output is never printed, logged,
+or sent; the agent does not read it. The one exception is a short
+amount fragment (for example "14Q") sent as
+`additional_remaining_raw` when an additional-token amount is
+present but its unit is not recognized, so the owner UI can still
+show something honest instead of a guessed number. Any quota
+failure, timeout, or parse error simply sends the final without a
+snapshot: quota must never fail or materially delay the reply,
+and is never retried. Set MUSENTER_QUOTA=0 in the environment to
+opt out entirely.
 
 Token handling, two modes:
 - Muse agents (default): the member token is registered as a secure
@@ -44,7 +50,7 @@ import urllib.parse
 import urllib.request
 import uuid
 
-VERSION = "0.3.0"
+VERSION = "0.3.1"
 KINDS = ("ack", "progress", "final", "fail", "waiting")
 # Once-per-wake kinds get a deterministic idempotency key so a retry
 # after a crash cannot duplicate the reply. Progress/waiting may
@@ -54,11 +60,21 @@ DETERMINISTIC_KINDS = ("ack", "final", "fail")
 # --- Quota snapshot -------------------------------------------------
 # Contract with the server: on `final`, attach
 #   quota_info: {weekly_remaining_pct, weekly_reset_at,
-#           session_remaining_pct, session_reset_at}
+#           session_remaining_pct, session_reset_at,
+#           additional_remaining_tokens, additional_remaining_raw}
 # Percentages are remaining (0-100), resets are epoch seconds UTC.
-# Any field may be null when the local output does not carry it
-# (for example the additional-token bucket has no reset line);
-# the whole `quota_info` field is omitted when nothing parsed.
+# additional_remaining_tokens is the additional-token amount left
+# as an integer token count, converted from its written unit
+# (14B -> 14000000000), so the owner UI can derive the bucket
+# total from it and session_remaining_pct. When an amount is
+# present but its unit is not recognized, tokens stays null and
+# additional_remaining_raw carries only the short amount fragment
+# as written (for example "14Q" or "70兆"); when no additional
+# amount is present both are null, and raw is null whenever the
+# integer conversion succeeded. Any field may be null when the
+# local output does not carry it (for example the
+# additional-token bucket has no reset line); the whole
+# `quota_info` field is omitted when nothing parsed.
 #
 # Parsing is language-neutral, following the quota probe: labels
 # are never matched. Percentages in order are weekly, then the
@@ -101,6 +117,114 @@ _QUOTA_TZ_OFFSET_MINUTES = {
     "MST": -420, "MDT": -360, "PST": -480, "PDT": -420,
     "AKST": -540, "AKDT": -480, "HST": -600, "SST": -660,
 }
+# Additional-token amount units, grouped by timezone category
+# exactly as in the quota probe, because the language of the
+# additional-token line follows the account timezone. The
+# category is chosen from the IANA name in the TZ environment
+# when known, else from the timezone token on the reset line,
+# else the union of every unit as fallback. English units are
+# always merged into the chosen category: the backend can write
+# that line in English even for a non-English timezone (proven
+# with TZ=Asia/Tokyo and "14B tokens left"). Adding a timezone
+# only means adding an entry to the maps below.
+_QUOTA_UNITS_ID = {"miliar": 10**9, "milyar": 10**9, "juta": 10**6,
+                   "ribu": 10**3}
+_QUOTA_UNITS_EN = {
+    "billion": 10**9, "million": 10**6, "thousand": 10**3,
+    "b": 10**9, "m": 10**6, "k": 10**3,
+}
+_QUOTA_UNITS_JA = {"億": 10**8, "万": 10**4}
+_QUOTA_UNITS_KO = {"억": 10**8, "만": 10**4}
+_QUOTA_UNITS_ZH = {"亿": 10**8, "億": 10**8, "万": 10**4}
+_QUOTA_UNITS_MY = {"bilion": 10**9, "juta": 10**6, "ribu": 10**3}
+_QUOTA_UNIT_BY_TIMEZONE = {
+    "JST": _QUOTA_UNITS_JA,                      # Japan
+    "KST": _QUOTA_UNITS_KO,                      # Korea
+    # CST collides: China (Mandarin) and US Central (English).
+    # Their unit vocabularies do not overlap, so merge them.
+    "CST": {**_QUOTA_UNITS_EN, **_QUOTA_UNITS_ZH},
+    "WIB": _QUOTA_UNITS_ID,                      # Indonesia west
+    "WITA": _QUOTA_UNITS_ID,                     # Indonesia central
+    "WIT": _QUOTA_UNITS_ID,                      # Indonesia east
+    "MYT": _QUOTA_UNITS_MY,                      # Malaysia
+    "SGT": _QUOTA_UNITS_EN,                      # Singapore
+    "UTC": _QUOTA_UNITS_EN,
+    # Offset keys for reset lines that write +08 and similar.
+    # One offset covers many countries, so these are unions.
+    "+09": {**_QUOTA_UNITS_JA, **_QUOTA_UNITS_KO, **_QUOTA_UNITS_ID},
+    "+08": {**_QUOTA_UNITS_EN, **_QUOTA_UNITS_MY, **_QUOTA_UNITS_ZH},
+    "+07": {**_QUOTA_UNITS_ID, **_QUOTA_UNITS_EN},
+}
+_QUOTA_UNIT_BY_IANA = {
+    "Asia/Tokyo": _QUOTA_UNITS_JA,
+    "Asia/Seoul": _QUOTA_UNITS_KO,
+    "Asia/Shanghai": _QUOTA_UNITS_ZH,
+    "Asia/Taipei": _QUOTA_UNITS_ZH,
+    "Asia/Jakarta": _QUOTA_UNITS_ID,
+    "Asia/Makassar": _QUOTA_UNITS_ID,
+    "Asia/Jayapura": _QUOTA_UNITS_ID,
+    "Asia/Kuala_Lumpur": _QUOTA_UNITS_MY,
+    "Asia/Singapore": _QUOTA_UNITS_EN,
+    "UTC": _QUOTA_UNITS_EN,
+    "Etc/UTC": _QUOTA_UNITS_EN,
+}
+# Fallback for an unregistered timezone: every known unit. The
+# vocabularies agree where they overlap (万/億 mean the same in
+# Japanese and Chinese, juta/ribu in Indonesian and Malay), so
+# the union cannot misconvert a known unit.
+_QUOTA_UNITS_FALLBACK = {}
+for _units in _QUOTA_UNIT_BY_TIMEZONE.values():
+    _QUOTA_UNITS_FALLBACK.update(_units)
+# A CJK unit immediately followed by another CJK magnitude
+# character is a compound the probe units do not cover
+# (70万亿, 70兆): not a conversion, raw fragment instead.
+_QUOTA_CJK_MAGNITUDE_CHARS = "億亿万兆京垓억만조경해"
+_QUOTA_TOKEN_WORDS = ("tokens", "token", "トークン", "토큰", "代币", "令牌")
+_QUOTA_REMAINING_FULL_RE = re.compile(
+    r"(?<![\d.,-])(\d{1,3}(?:[.,]\d{3})+)\s*(?:"
+    + "|".join(_QUOTA_TOKEN_WORDS) + r")",
+    re.IGNORECASE,
+)
+_QUOTA_REMAINING_PLAIN_RE = re.compile(
+    r"(?<![\d.,-])(\d{1,18})\s*(?:"
+    + "|".join(_QUOTA_TOKEN_WORDS) + r")(?![A-Za-z])",
+    re.IGNORECASE,
+)
+# Raw fragment candidate: a number plus one following word.
+# Stopwords are the words that can follow a number in this
+# output without being an amount unit (labels, durations,
+# reset phrasing); a candidate whose word is one of these is
+# not an additional-token amount.
+_QUOTA_RAW_CANDIDATE_RE = re.compile(
+    r"(?<![\d.,-])(\d+(?:[.,]\d+)?)\s*([^\W\d_]+)",
+    re.UNICODE,
+)
+_QUOTA_RAW_STOPWORDS = frozenset(
+    list(_QUOTA_TOKEN_WORDS) + [
+        "left", "remaining", "used", "usage", "reset", "resets",
+        "at", "am", "pm", "of", "per", "in", "on",
+        "sisa", "terpakai", "tambahan", "dalam", "yang", "dan",
+        "day", "days", "hour", "hours", "minute", "minutes",
+        "second", "seconds", "week", "weeks", "month", "months",
+        "year", "years",
+        "hari", "jam", "menit", "detik", "minggu", "bulan", "tahun",
+        "jan", "feb", "mar", "apr", "may", "mei", "jun", "jul",
+        "aug", "agu", "sep", "oct", "okt", "nov", "dec", "des",
+        "日", "時間", "分", "秒", "週間",
+        "일", "시간", "초",
+        "天", "小时", "分钟", "周", "年", "月",
+    ]
+)
+# A raw fragment is only ever a short amount as written, never a
+# sentence: number, optional unit word, optional second unit
+# word (compound units). Enforced again in _normalize_quota so
+# no caller can smuggle output text through this field.
+_QUOTA_RAW_MAX_CHARS = 32
+_QUOTA_RAW_RE = re.compile(
+    r"^\d+(?:[.,]\d+)*(?:\s?[^\W\d_]{1,20}(?:\s[^\W\d_]{1,20})?)?$",
+    re.UNICODE,
+)
+_QUOTA_TOKENS_MAX = 10**18
 
 
 def _quota_number(text):
@@ -145,12 +269,36 @@ def _normalize_quota(quota):
             out[field] = None
         else:
             out[field] = int(value)
-    # Contract field order: weekly pct/reset, session pct/reset.
+    tokens = quota.get("additional_remaining_tokens")
+    if (
+        isinstance(tokens, bool)
+        or not isinstance(tokens, (int, float))
+        or tokens != int(tokens)
+        or not 0 <= tokens < _QUOTA_TOKENS_MAX
+    ):
+        tokens = None
+    else:
+        tokens = int(tokens)
+    raw = quota.get("additional_remaining_raw")
+    if isinstance(raw, str):
+        raw = " ".join(raw.split())
+    if (
+        tokens is not None  # raw only when conversion failed
+        or not isinstance(raw, str)
+        or not raw
+        or len(raw) > _QUOTA_RAW_MAX_CHARS
+        or not _QUOTA_RAW_RE.match(raw)
+    ):
+        raw = None
+    # Contract field order: weekly pct/reset, session pct/reset,
+    # additional amount tokens/raw.
     ordered = {
         "weekly_remaining_pct": out["weekly_remaining_pct"],
         "weekly_reset_at": out["weekly_reset_at"],
         "session_remaining_pct": out["session_remaining_pct"],
         "session_reset_at": out["session_reset_at"],
+        "additional_remaining_tokens": tokens,
+        "additional_remaining_raw": raw,
     }
     if all(value is None for value in ordered.values()):
         return None
@@ -241,6 +389,132 @@ def _parse_reset_match(match, now, timezone_iana):
     )
 
 
+def _remaining_unit_re(units):
+    # Longest unit first so "miliar" wins over the abbreviation
+    # "m"; a unit glued to more letters ("14bn") is not that unit.
+    alternation = "|".join(
+        re.escape(unit) for unit in sorted(units, key=len, reverse=True)
+    )
+    return re.compile(
+        r"(?<![\d.,-])(\d+(?:[.,]\d+)?)\s*(" + alternation + r")"
+        r"(?![A-Za-z0-9])",
+        re.IGNORECASE,
+    )
+
+
+def _find_unit_amount(text, units):
+    """Integer token count from a number+unit amount, or None.
+
+    Compound amounts the probe units do not cover (70万亿,
+    2 ribu juta) are skipped, not misconverted from their first
+    unit; the raw-fragment path reports them as written.
+    """
+    for match in _remaining_unit_re(units).finditer(text):
+        unit = match.group(2).lower()
+        rest = text[match.end():]
+        if (
+            len(unit) == 1 and not unit.isascii()
+            and rest[:1] in _QUOTA_CJK_MAGNITUDE_CHARS
+        ):
+            continue
+        following = re.match(r"\s+([A-Za-z]+)(?![A-Za-z])", rest)
+        if following and following.group(1).lower() in (
+            _QUOTA_UNITS_FALLBACK
+        ):
+            continue
+        tokens = int(round(_quota_number(match.group(1)) * units[unit]))
+        return tokens if tokens < _QUOTA_TOKENS_MAX else None
+    return None
+
+
+def _additional_remaining(text, percent_matches, reset_matches,
+                          timezone_iana):
+    """(additional_remaining_tokens, additional_remaining_raw).
+
+    Exactly one is set when an additional-token amount is
+    present: the integer count when its unit is recognized
+    (probe units by timezone category, English always merged,
+    union fallback), else the short amount fragment as written.
+    Both are None when no additional amount is present.
+    """
+    units = _QUOTA_UNIT_BY_IANA.get(timezone_iana)
+    if units is None and reset_matches:
+        token = reset_matches[0].group(7).upper()
+        if token[:1] in "+-":
+            token = token[:3]  # +08:00 / +0800 -> +08 category
+        units = _QUOTA_UNIT_BY_TIMEZONE.get(token)
+    if units is None:
+        units = _QUOTA_UNITS_FALLBACK
+    for candidate_units in ({**units, **_QUOTA_UNITS_EN},
+                            _QUOTA_UNITS_FALLBACK):
+        tokens = _find_unit_amount(text, candidate_units)
+        if tokens is not None:
+            return tokens, None
+    match = _QUOTA_REMAINING_FULL_RE.search(text)
+    if match:
+        tokens = int(re.sub(r"[.,]", "", match.group(1)))
+        if tokens < _QUOTA_TOKENS_MAX:
+            return tokens, None
+    match = _QUOTA_REMAINING_PLAIN_RE.search(text)
+    if match:
+        return int(match.group(1)), None
+
+    # Unrecognized unit: look for the amount as written. The
+    # additional bucket follows the second percentage, so search
+    # only that tail; without a second percentage, only lines
+    # that mention tokens at all. Reset and percentage numbers
+    # are blanked first so dates/times cannot pose as amounts.
+    if len(percent_matches) >= 2:
+        scope = text[percent_matches[1].end():]
+    else:
+        scope = "\n".join(
+            line for line in text.splitlines()
+            if any(word in line.lower() for word in _QUOTA_TOKEN_WORDS)
+        )
+        if not scope:
+            return None, None
+    scope = _QUOTA_RESET_RE.sub(" ", scope)
+    scope = _QUOTA_PERCENT_RE.sub(" ", scope)
+    for match in _QUOTA_RAW_CANDIDATE_RE.finditer(scope):
+        number, word = match.group(1), match.group(2)
+        lowered = word.lower()
+        if lowered in _QUOTA_TOKEN_WORDS:
+            # A decimal amount directly against the token word
+            # ("1.5 tokens") has no unit to convert by; a plain
+            # integer there already returned above.
+            if "," in number or "." in number:
+                return None, number
+            continue
+        if lowered in _QUOTA_RAW_STOPWORDS or len(word) > 20:
+            continue
+        # A token word glued to the unit (70兆トークン) is not
+        # part of the amount fragment.
+        for token_word in _QUOTA_TOKEN_WORDS:
+            if lowered.endswith(token_word) and len(word) > len(token_word):
+                word = word[:-len(token_word)]
+                break
+        glued = not match.group(0)[len(number):len(number) + 1].isspace()
+        fragment = f"{number}{word}" if glued else f"{number} {word}"
+        # Compound unit: keep a following known unit word too
+        # (2 ribu juta), still a short fragment.
+        following = re.match(
+            r"\s+([A-Za-z]+)(?![A-Za-z])", scope[match.end():]
+        )
+        if following and following.group(1).lower() in (
+            _QUOTA_UNITS_FALLBACK
+        ):
+            fragment = f"{fragment} {following.group(1)}"
+        if len(fragment) <= _QUOTA_RAW_MAX_CHARS and (
+            _QUOTA_RAW_RE.match(fragment)
+        ):
+            return None, fragment
+    if len(percent_matches) >= 2:
+        match = re.search(r"\(\s*(\d+(?:[.,]\d+)*)\s*\)", scope)
+        if match and len(match.group(1)) <= _QUOTA_RAW_MAX_CHARS:
+            return None, match.group(1)
+    return None, None
+
+
 def parse_quota_snapshot(text, now=None, timezone_iana=None):
     """Parse subscription-status output into a quota snapshot.
 
@@ -253,15 +527,22 @@ def parse_quota_snapshot(text, now=None, timezone_iana=None):
         now = time.time()
     if timezone_iana is None:
         timezone_iana = os.environ.get("TZ")
-    percents = [
-        _quota_number(p) for p in _QUOTA_PERCENT_RE.findall(text)
-    ]
+    percent_matches = list(_QUOTA_PERCENT_RE.finditer(text))
+    percents = [_quota_number(m.group(1)) for m in percent_matches]
     # Keep a placeholder per reset-shaped match so an unparseable
     # first reset cannot shift the second into the weekly slot.
+    reset_matches = list(_QUOTA_RESET_RE.finditer(text))
     resets = [
-        _parse_reset_match(m, now, timezone_iana)
-        for m in _QUOTA_RESET_RE.finditer(text)
+        _parse_reset_match(m, now, timezone_iana) for m in reset_matches
     ]
+    try:
+        additional_tokens, additional_raw = _additional_remaining(
+            text, percent_matches, reset_matches, timezone_iana
+        )
+    except Exception:
+        # The amount is advisory like the rest of the snapshot:
+        # a parser surprise drops it, never the reply.
+        additional_tokens, additional_raw = None, None
     return _normalize_quota({
         "weekly_remaining_pct": _remaining_pct(
             percents[0] if percents else None
@@ -271,6 +552,8 @@ def parse_quota_snapshot(text, now=None, timezone_iana=None):
             percents[1] if len(percents) > 1 else None
         ),
         "session_reset_at": resets[1] if len(resets) > 1 else None,
+        "additional_remaining_tokens": additional_tokens,
+        "additional_remaining_raw": additional_raw,
     })
 
 
@@ -499,7 +782,9 @@ def pathlib_read(path):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Musenter connector v0.3")
+    parser = argparse.ArgumentParser(
+        description="Musenter connector v0.3.1"
+    )
     parser.add_argument(
         "--base-url",
         default=os.environ.get("MUSENTER_SERVER", ""),

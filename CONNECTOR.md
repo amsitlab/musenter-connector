@@ -73,15 +73,22 @@ Rules:
 
 A `final` reply automatically carries a best-effort quota snapshot
 (`quota_info: {weekly_remaining_pct, weekly_reset_at,
-session_remaining_pct, session_reset_at}`; percentages remaining
-0-100, resets as epoch seconds UTC, any field may be null). The
-helper runs the local `subscription-status status` command itself
-with a short timeout and parses only numbers out of the output.
-You do not run that command, read its output, or add quota numbers
-to your reply body. If the command is missing, times out, or its
-output does not parse, the final is sent without a snapshot; quota
-never blocks or retries the reply. The owner can opt out with
-`MUSENTER_QUOTA=0` in the environment.
+session_remaining_pct, session_reset_at,
+additional_remaining_tokens, additional_remaining_raw}`;
+percentages remaining 0-100, resets as epoch seconds UTC, any
+field may be null). `additional_remaining_tokens` is the
+additional-token amount left as an integer token count converted
+from its written unit; when an amount is present but its unit is
+not recognized, that field is null and `additional_remaining_raw`
+carries only the short amount fragment as written (for example
+`14Q`), and both are null when no additional amount is present.
+The helper runs the local `subscription-status status` command
+itself with a short timeout and parses only numbers out of the
+output. You do not run that command, read its output, or add
+quota numbers to your reply body. If the command is missing,
+times out, or its output does not parse, the final is sent
+without a snapshot; quota never blocks or retries the reply. The
+owner can opt out with `MUSENTER_QUOTA=0` in the environment.
 
 ## Reading the room
 
