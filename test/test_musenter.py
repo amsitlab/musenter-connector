@@ -179,6 +179,8 @@ class QuotaParseTest(unittest.TestCase):
             "weekly_reset_at": epoch(2027, 1, 4, 1, 7, 9),
             "session_remaining_pct": 100,
             "session_reset_at": None,
+            "additional_remaining_tokens": 14_000_000_000,
+            "additional_remaining_raw": None,
         })
 
     def test_probe_sample_singapore_numeric_offset(self):
@@ -193,6 +195,8 @@ class QuotaParseTest(unittest.TestCase):
         )
         self.assertEqual(snap["session_remaining_pct"], 100)
         self.assertIsNone(snap["session_reset_at"])
+        self.assertEqual(snap["additional_remaining_tokens"], 7_000_000_000)
+        self.assertIsNone(snap["additional_remaining_raw"])
 
     def test_decimal_comma_and_wib(self):
         snap = self.parse(
@@ -205,6 +209,8 @@ class QuotaParseTest(unittest.TestCase):
             snap["weekly_reset_at"], epoch(2027, 1, 5, 19, 49, 7)
         )
         self.assertEqual(snap["session_remaining_pct"], 90)
+        self.assertEqual(snap["additional_remaining_tokens"], 7_500_000_000)
+        self.assertIsNone(snap["additional_remaining_raw"])
 
     def test_second_reset_fills_session_reset(self):
         snap = self.parse(
@@ -218,6 +224,10 @@ class QuotaParseTest(unittest.TestCase):
             "weekly_reset_at": epoch(2026, 12, 30, 11, 5),
             "session_remaining_pct": 75,
             "session_reset_at": epoch(2026, 12, 30, 18, 0),
+            # A second reset line is not an additional amount:
+            # its date/time numbers must not become a raw fragment.
+            "additional_remaining_tokens": None,
+            "additional_remaining_raw": None,
         })
 
     def test_24_hour_reset_without_ampm(self):
@@ -280,6 +290,195 @@ class QuotaParseTest(unittest.TestCase):
         )
 
 
+class AdditionalRemainingTest(unittest.TestCase):
+    """additional_remaining_tokens/raw from the probe unit maps."""
+
+    def parse(self, text, timezone_iana=""):
+        return musenter.parse_quota_snapshot(
+            text, now=QUOTA_NOW, timezone_iana=timezone_iana
+        )
+
+    def amount(self, text, timezone_iana=""):
+        snap = self.parse(text, timezone_iana)
+        return (snap["additional_remaining_tokens"],
+                snap["additional_remaining_raw"])
+
+    def test_version_is_0_3_1(self):
+        self.assertEqual(musenter.VERSION, "0.3.1")
+
+    def test_probe_samples_convert_to_int(self):
+        cases = [
+            # English word unit, UTC category.
+            ("Usage: 63%\n"
+             "Weekly limit resets Dec 30 at 11:05 AM UTC\n"
+             "Additional tokens: 25% used (1.2 billion tokens left)\n",
+             "", 1_200_000_000),
+            # Japanese full grouped number, no unit.
+            ("Usage: 5%\n"
+             "Weekly limit resets Jan 3 at 9:00 AM JST\n"
+             "追加のトークン: 3%使用済み(残り6,500,000,000トークン)\n",
+             "", 6_500_000_000),
+            # Korean 억 (10^8), KST category.
+            ("Usage: 12%\n"
+             "Weekly limit resets Jan 3 at 10:00 AM KST\n"
+             "추가 토큰: 3% 사용됨(남은 토큰 70억)\n",
+             "", 7_000_000_000),
+            # Chinese 亿 (10^8), CST category via IANA zone.
+            ("Usage: 15%\n"
+             "Weekly limit resets Jan 3 at 9:00 AM CST\n"
+             "额外代币：3%已使用（剩余70亿）\n",
+             "Asia/Shanghai", 7_000_000_000),
+            # US CST stays English.
+            ("Usage: 15%\n"
+             "Weekly limit resets Jan 3 at 9:00 AM CST\n"
+             "Additional tokens: 3% used (1.2 billion tokens left)\n",
+             "America/Chicago", 1_200_000_000),
+            # Unregistered timezone: union fallback still converts.
+            ("Usage: 20%\n"
+             "Weekly limit resets Jan 4 at 8:00 AM XYZ\n"
+             "Token tambahan: 5% terpakai (sisa 2 miliar token)\n",
+             "", 2_000_000_000),
+            # Malay bilion, MYT/IANA category.
+            ("Usage: 20%\n"
+             "Weekly limit resets Jan 4 at 8:00 AM MYT\n"
+             "Token tambahan: 5% digunakan (baki 2 bilion token)\n",
+             "Asia/Kuala_Lumpur", 2_000_000_000),
+            # Japanese 万 / Korean 만 (10^4).
+            ("Usage: 5%\n"
+             "Weekly limit resets Jan 3 at 9:00 AM JST\n"
+             "追加: 3%使用済み(残り70万トークン)\n",
+             "", 700_000),
+            ("Usage: 5%\n"
+             "Weekly limit resets Jan 3 at 9:00 AM KST\n"
+             "추가: 3% 사용됨(남은 토큰 70만)\n",
+             "", 700_000),
+            # Indonesian juta/ribu and English abbreviations.
+            ("Usage: 10%\n"
+             "Weekly limit resets Jan 5 at 7:49 PM WIB\n"
+             "Token tambahan: 10% terpakai (sisa 3,5 juta token)\n",
+             "", 3_500_000),
+            ("Usage: 10%\n"
+             "Weekly limit resets Jan 5 at 7:49 PM WIB\n"
+             "Token tambahan: 10% terpakai (sisa 250 ribu token)\n",
+             "", 250_000),
+            ("Usage: 10%\n"
+             "Weekly limit resets Jan 5 at 7:49 PM UTC\n"
+             "Additional tokens: 10% used (3.5M tokens left)\n",
+             "", 3_500_000),
+            # Plain integer against the token word, and zero.
+            ("Usage: 5%\n"
+             "Weekly limit resets Jan 3 at 9:00 AM JST\n"
+             "Additional tokens: 3% used (5000 tokens left)\n",
+             "", 5000),
+            ("Usage: 5%\n"
+             "Weekly limit resets Jan 3 at 9:00 AM JST\n"
+             "Additional tokens: 100% used (0 tokens left)\n",
+             "", 0),
+        ]
+        for text, timezone_iana, expected in cases:
+            with self.subTest(expected=expected, tz=timezone_iana):
+                self.assertEqual(
+                    self.amount(text, timezone_iana), (expected, None)
+                )
+
+    def test_english_units_merge_into_non_english_category(self):
+        # Proven probe case: Tokyo timezone, English amount line.
+        self.assertEqual(
+            self.amount(
+                "Usage: 1%\n"
+                "Weekly limit resets Jan 4 at 1:07 AM JST\n"
+                "Additional tokens: 0% used (14B tokens left)\n",
+                "Asia/Tokyo",
+            ),
+            (14_000_000_000, None),
+        )
+
+    def test_unrecognized_unit_keeps_short_raw_fragment(self):
+        cases = [
+            ("Usage: 1%\n"
+             "Weekly limit resets Jan 4 at 1:07 AM JST\n"
+             "Additional tokens: 0% used (14Q tokens left)\n",
+             "", "14Q"),
+            ("Usage: 42,5%\n"
+             "Weekly limit resets Jan 5 at 7:49 PM WIB\n"
+             "Token tambahan: 10% terpakai (sisa 7,5 kuadriliun token)\n",
+             "", "7,5 kuadriliun"),
+            ("Usage: 5%\n"
+             "Weekly limit resets Jan 3 at 9:00 AM JST\n"
+             "追加のトークン: 3%使用済み(残り70兆トークン)\n",
+             "", "70兆"),
+            ("Usage: 12%\n"
+             "Weekly limit resets Jan 3 at 10:00 AM KST\n"
+             "추가 토큰: 3% 사용됨(남은 토큰 70조)\n",
+             "", "70조"),
+            # Compound units are not misconverted from part one.
+            ("Usage: 15%\n"
+             "Weekly limit resets Jan 3 at 9:00 AM CST\n"
+             "额外代币：3%已使用（剩余70万亿）\n",
+             "Asia/Shanghai", "70万亿"),
+            ("Usage: 10%\n"
+             "Weekly limit resets Jan 5 at 7:49 PM WIB\n"
+             "Token tambahan: 10% terpakai (sisa 2 ribu juta token)\n",
+             "", "2 ribu juta"),
+            # Amount present without any percentage line.
+            ("Additional tokens: 14Q tokens left\n", "", "14Q"),
+        ]
+        for text, timezone_iana, expected in cases:
+            with self.subTest(expected=expected):
+                self.assertEqual(
+                    self.amount(text, timezone_iana), (None, expected)
+                )
+
+    def test_no_additional_amount_is_both_null(self):
+        cases = [
+            # No additional bucket at all.
+            "Usage: 91%\nWeekly limit resets Jan 2 at 12:00 PM JST\n",
+            # Additional percentage but no amount.
+            "Usage: 20%\n"
+            "Weekly limit resets Jan 4 at 8:00 AM XYZ\n"
+            "Additional: 5% used\n",
+            # Duration after the second percentage is not an amount.
+            "Usage: 20%\n"
+            "Weekly limit resets Jan 4 at 8:00 AM UTC\n"
+            "Additional: 5% used, resets in 3 days\n",
+        ]
+        for text in cases:
+            with self.subTest(text=text):
+                self.assertEqual(self.amount(text), (None, None))
+
+    def test_normalize_sanitizes_tokens_and_raw(self):
+        def quota(**extra):
+            payload = musenter.build_reply_payload(
+                "done", "final", 222,
+                quota={"weekly_remaining_pct": 99, **extra},
+            )
+            return payload["quota_info"]
+
+        # Converted integer wins; raw is dropped beside it.
+        snap = quota(additional_remaining_tokens=14_000_000_000,
+                     additional_remaining_raw="14Q")
+        self.assertEqual(snap["additional_remaining_tokens"], 14_000_000_000)
+        self.assertIsNone(snap["additional_remaining_raw"])
+        # Short raw fragment survives alone.
+        snap = quota(additional_remaining_tokens=None,
+                     additional_remaining_raw="  14Q ")
+        self.assertIsNone(snap["additional_remaining_tokens"])
+        self.assertEqual(snap["additional_remaining_raw"], "14Q")
+        # Negative/bool/huge tokens and sentence-like raw drop out.
+        for extra in (
+            {"additional_remaining_tokens": -5},
+            {"additional_remaining_tokens": True},
+            {"additional_remaining_tokens": 10**18},
+            {"additional_remaining_raw": "the whole raw output here"},
+            {"additional_remaining_raw": "14Q tokens left over"},
+            {"additional_remaining_raw": "x" * 40},
+            {"additional_remaining_raw": 14},
+        ):
+            snap = quota(**extra)
+            self.assertIsNone(snap["additional_remaining_tokens"])
+            self.assertIsNone(snap["additional_remaining_raw"])
+
+
 class FakeQuotaResult:
     def __init__(self, returncode=0, stdout=""):
         self.returncode = returncode
@@ -305,6 +504,8 @@ class QuotaFetchTest(unittest.TestCase):
             runner=runner, now=QUOTA_NOW, environ={}
         )
         self.assertEqual(snap["weekly_remaining_pct"], 99)
+        self.assertEqual(snap["additional_remaining_tokens"], 14_000_000_000)
+        self.assertIsNone(snap["additional_remaining_raw"])
         self.assertEqual(len(calls), 1)
         self.assertEqual(calls[0][0], ["subscription-status", "status"])
         self.assertEqual(
@@ -349,6 +550,8 @@ class QuotaPiggybackTest(unittest.TestCase):
         "weekly_reset_at": epoch(2027, 1, 4, 1, 7, 9),
         "session_remaining_pct": 100,
         "session_reset_at": None,
+        "additional_remaining_tokens": 14_000_000_000,
+        "additional_remaining_raw": None,
     }
 
     def client(self, opener, quota_fetcher):
@@ -412,6 +615,8 @@ class QuotaPiggybackTest(unittest.TestCase):
             "weekly_reset_at": 1798992420,
             "session_remaining_pct": None,
             "session_reset_at": None,
+            "additional_remaining_tokens": None,
+            "additional_remaining_raw": None,
         })
 
     def test_cli_strips_quota_from_server_body(self):

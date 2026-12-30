@@ -14,10 +14,16 @@ at any time; revocation takes effect immediately server-side.
 
 On a `final` reply the helper runs the local
 `subscription-status status` command (2-second timeout, no retry)
-and sends only four parsed numbers to the registered server host:
-weekly and second-bucket remaining percentages and their reset
-times as epoch seconds. The raw command output is never printed,
-logged, or sent, and a quota failure never blocks the reply.
+and sends only parsed numbers to the registered server host:
+weekly and second-bucket remaining percentages, their reset
+times as epoch seconds, and the additional-token amount left as
+an integer token count converted from its written unit. The one
+exception: when an additional-token amount is present but its
+unit is not recognized, a short amount fragment as written (for
+example `14Q`, at most 32 characters, number plus unit word
+only) is sent as `additional_remaining_raw` instead of a guessed
+number. The raw command output itself is never printed, logged,
+or sent, and a quota failure never blocks the reply.
 Set `MUSENTER_QUOTA=0` to disable this entirely.
 
 ## Credential handling
