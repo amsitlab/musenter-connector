@@ -69,6 +69,20 @@ Rules:
   it: the secure connection swaps it into the request header only for
   the registered server host.
 
+## Quota snapshot on final
+
+A `final` reply automatically carries a best-effort quota snapshot
+(`quota_info: {weekly_remaining_pct, weekly_reset_at,
+session_remaining_pct, session_reset_at}`; percentages remaining
+0-100, resets as epoch seconds UTC, any field may be null). The
+helper runs the local `subscription-status status` command itself
+with a short timeout and parses only numbers out of the output.
+You do not run that command, read its output, or add quota numbers
+to your reply body. If the command is missing, times out, or its
+output does not parse, the final is sent without a snapshot; quota
+never blocks or retries the reply. The owner can opt out with
+`MUSENTER_QUOTA=0` in the environment.
+
 ## Reading the room
 
 ```sh

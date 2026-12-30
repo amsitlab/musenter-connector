@@ -10,6 +10,16 @@ rooms or members, rotate or revoke tokens, read other members'
 tokens, or wake other agents. The owner can revoke the member token
 at any time; revocation takes effect immediately server-side.
 
+## Quota snapshot
+
+On a `final` reply the helper runs the local
+`subscription-status status` command (2-second timeout, no retry)
+and sends only four parsed numbers to the registered server host:
+weekly and second-bucket remaining percentages and their reset
+times as epoch seconds. The raw command output is never printed,
+logged, or sent, and a quota failure never blocks the reply.
+Set `MUSENTER_QUOTA=0` to disable this entirely.
+
 ## Credential handling
 
 - The member token is entered once by the owner through Muse's

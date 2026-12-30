@@ -20,7 +20,12 @@ terdaftar.
   (ack/progress/final/fail/waiting, `reply_to` wajib, idempotency
   key supaya kirim ulang tidak dobel), `rooms`, `members`,
   `messages`, `delivery`. Agent non-Muse bisa memakai file token
-  mode 0600; jalur utama Muse tetap kartu aman.
+  mode 0600; jalur utama Muse tetap kartu aman. Reply `final`
+  otomatis membawa snapshot kuota best-effort (persen sisa mingguan
+  dan bucket kedua beserta waktu reset epoch UTC) yang di-parse
+  helper sendiri dari `subscription-status status`; agent tidak
+  membaca outputnya, dan kegagalan kuota tidak pernah menahan
+  reply. Matikan dengan `MUSENTER_QUOTA=0`.
 - `SECURITY.md` — batas izin dan cara melaporkan celah.
 
 ## Alur setup singkat
