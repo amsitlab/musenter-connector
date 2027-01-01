@@ -78,6 +78,88 @@ class ConnectorTest(unittest.TestCase):
         p2 = musenter.build_reply_payload("hi", "progress", 222)["idempotency_key"]
         self.assertNotEqual(p1, p2)
 
+    def test_bell_payload_is_signal_only_without_body(self):
+        for kind in ("approval", "secure"):
+            payload = musenter.build_bell_payload(kind, 222)
+            self.assertEqual(payload["kind"], kind)
+            self.assertEqual(payload["reply_to"], 222)
+            self.assertNotIn("body", payload)
+            self.assertTrue(
+                payload["idempotency_key"].startswith(f"wake-222-{kind}-")
+            )
+        # A wake can raise several cards: fresh key per bell.
+        a = musenter.build_bell_payload("approval", 222)["idempotency_key"]
+        b = musenter.build_bell_payload("approval", 222)["idempotency_key"]
+        self.assertNotEqual(a, b)
+        # Pinned key passes through.
+        payload = musenter.build_bell_payload(
+            "secure", 7, idempotency_key="pinned-1"
+        )
+        self.assertEqual(payload["idempotency_key"], "pinned-1")
+        for bad_kind, bad_reply_to in (
+            ("final", 222), ("waiting", 222), ("bogus", 222),
+            ("approval", None), ("secure", 0),
+        ):
+            with self.assertRaises(ValueError):
+                musenter.build_bell_payload(bad_kind, bad_reply_to)
+        # Bell kinds are not reply kinds: reply still requires a body kind.
+        with self.assertRaises(ValueError):
+            musenter.build_reply_payload("hi", "approval", 222)
+
+    def test_bell_client_posts_without_body_or_quota(self):
+        opener = FakeOpener()
+        quota_calls = []
+        client = musenter.MusenterClient(
+            "https://server.example.workers.dev",
+            token="mst_test",
+            opener=opener,
+            quota_fetcher=lambda: quota_calls.append(1),
+        )
+        status, body = client.bell("secure", 222)
+        self.assertEqual(status, 200)
+        self.assertTrue(body["ok"])
+        self.assertEqual(quota_calls, [])
+        req = opener.calls[0]
+        self.assertTrue(req.full_url.endswith("/v1/bridge/reply"))
+        sent = json.loads(req.data.decode())
+        self.assertEqual(sent["kind"], "secure")
+        self.assertEqual(sent["reply_to"], 222)
+        self.assertNotIn("body", sent)
+        self.assertNotIn("quota_info", sent)
+
+    def test_cli_bell_needs_no_body(self):
+        calls = []
+
+        class FakeClient:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def bell(self, kind, reply_to, idempotency_key=None):
+                calls.append((kind, reply_to, idempotency_key))
+                return 202, {"bell": kind, "wake_id": 9}
+
+        original_client = musenter.MusenterClient
+        original_token = musenter.read_token_file
+        musenter.MusenterClient = FakeClient
+        musenter.read_token_file = lambda path: "mst_test"
+        try:
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = musenter.main([
+                    "--base-url", "https://server.example.workers.dev",
+                    "--token-file", "unused",
+                    "bell", "approval", "--reply-to", "222",
+                ])
+        finally:
+            musenter.MusenterClient = original_client
+            musenter.read_token_file = original_token
+        self.assertEqual(code, 0)
+        self.assertEqual(calls, [("approval", 222, None)])
+        printed = json.loads(out.getvalue())
+        self.assertEqual(
+            printed, {"status": 202, "bell": "approval", "wake_id": 9}
+        )
+
     def test_reply_sends_bearer_user_agent_and_returns_status(self):
         opener = FakeOpener()
         client = musenter.MusenterClient(
@@ -303,8 +385,8 @@ class AdditionalRemainingTest(unittest.TestCase):
         return (snap["additional_remaining_tokens"],
                 snap["additional_remaining_raw"])
 
-    def test_version_is_0_3_1(self):
-        self.assertEqual(musenter.VERSION, "0.3.1")
+    def test_version_is_0_4_0(self):
+        self.assertEqual(musenter.VERSION, "0.4.0")
 
     def test_probe_samples_convert_to_int(self):
         cases = [

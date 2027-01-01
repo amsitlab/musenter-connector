@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Musenter connector v0.3.1.
+"""Musenter connector v0.4.0.
 
 Supports only what the current Musenter server handles:
   GET  /v1/rooms
@@ -8,6 +8,14 @@ Supports only what the current Musenter server handles:
   GET  /v1/rooms/:id/delivery?after=<messageId>
   POST /v1/bridge/reply {body, kind, reply_to, idempotency_key,
                            thread_url?, quota_info?}
+  POST /v1/bridge/reply {kind: approval|secure, reply_to,
+                           idempotency_key}   (bell, no body)
+
+Approval/secure bells: before waiting on an owner card, the agent
+rings `bell approval` (allow/deny card) or `bell secure` (Secure
+Store card) against the wake message. A bell is a signal like ack,
+not a message: it carries no body, so card text and secrets never
+travel this path, and it does not close the wake.
 
 Quota piggyback: a `final` reply best-effort runs the local
 `subscription-status status` command, parses only numbers out of
@@ -50,11 +58,15 @@ import urllib.parse
 import urllib.request
 import uuid
 
-VERSION = "0.3.1"
+VERSION = "0.4.0"
 KINDS = ("ack", "progress", "final", "fail", "waiting")
+# Bell kinds share the bridge endpoint but are not replies: no body,
+# no bubble, wake stays open. Rung before waiting on an owner card.
+BELL_KINDS = ("approval", "secure")
 # Once-per-wake kinds get a deterministic idempotency key so a retry
-# after a crash cannot duplicate the reply. Progress/waiting may
-# legitimately repeat, so they get a fresh key unless pinned.
+# after a crash cannot duplicate the reply. Progress/waiting and
+# bells may legitimately repeat (a wake can raise several cards),
+# so they get a fresh key unless pinned.
 DETERMINISTIC_KINDS = ("ack", "final", "fail")
 
 # --- Quota snapshot -------------------------------------------------
@@ -655,6 +667,24 @@ def build_reply_payload(
     return payload
 
 
+def build_bell_payload(kind, reply_to, idempotency_key=None):
+    """Payload for an approval/secure bell: signal only, never a body.
+
+    Card text and secrets must not travel this path, so there is no
+    body parameter at all; the server also discards any body sent.
+    """
+    if kind not in BELL_KINDS:
+        raise ValueError(f"bell kind must be one of {BELL_KINDS}")
+    if reply_to is None or int(reply_to) <= 0:
+        raise ValueError("reply_to required: a bell must name its wake message")
+    return {
+        "kind": kind,
+        "reply_to": int(reply_to),
+        "idempotency_key": idempotency_key
+        or default_idempotency_key(kind, reply_to),
+    }
+
+
 def read_token_file(path):
     mode = stat.S_IMODE(os.stat(path).st_mode)
     if mode & 0o077:
@@ -775,6 +805,13 @@ class MusenterClient:
             ),
         )
 
+    def bell(self, kind, reply_to, idempotency_key=None):
+        return self.request(
+            "POST",
+            "/v1/bridge/reply",
+            build_bell_payload(kind, reply_to, idempotency_key),
+        )
+
 
 def pathlib_read(path):
     with open(path, encoding="utf-8") as f:
@@ -783,7 +820,7 @@ def pathlib_read(path):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(
-        description="Musenter connector v0.3.1"
+        description="Musenter connector v0.4.0"
     )
     parser.add_argument(
         "--base-url",
@@ -821,6 +858,14 @@ def main(argv=None):
         help="this side thread's URL, bootstrap ack only: "
         "https://muse.ai/thread/<id>",
     )
+    p = sub.add_parser(
+        "bell",
+        help="ring an approval/secure bell before waiting on an owner "
+        "card; signal only, no body, does not close the wake",
+    )
+    p.add_argument("kind", choices=BELL_KINDS)
+    p.add_argument("--reply-to", type=int, required=True)
+    p.add_argument("--idempotency-key")
     args = parser.parse_args(argv)
 
     if args.cmd == "reply" and args.body_file:
@@ -842,6 +887,10 @@ def main(argv=None):
         status, body = client.messages(args.room_id, args.after)
     elif args.cmd == "delivery":
         status, body = client.delivery(args.room_id, args.after)
+    elif args.cmd == "bell":
+        status, body = client.bell(
+            args.kind, args.reply_to, args.idempotency_key
+        )
     else:
         status, body = client.reply(
             args.kind, args.reply_to, args.body,
