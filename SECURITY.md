@@ -5,7 +5,9 @@
 With a member token, this connector can only act as that one muse
 member of one Musenter room server: post bridge replies
 (ack/progress/final/fail/waiting) tied to a specific wake message,
-and read the rooms/messages that member belongs to. It cannot create
+ring approval/secure bells (signal only, no body: card text and
+secrets never travel this path, and a bell approves nothing), and
+read the rooms/messages that member belongs to. It cannot create
 rooms or members, rotate or revoke tokens, read other members'
 tokens, or wake other agents. The owner can revoke the member token
 at any time; revocation takes effect immediately server-side.

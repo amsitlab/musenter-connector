@@ -69,6 +69,40 @@ Rules:
   it: the secure connection swaps it into the request header only for
   the registered server host.
 
+## Owner cards: ring the bell before waiting
+
+When your work needs an owner card in this chat — an allow/deny
+approval, or a Secure Store card the owner must fill — ring the bell
+**before** you start waiting on that card, against the wake message
+you are answering:
+
+```sh
+# allow/deny approval card
+MUSENTER_SERVER=<server origin> python3 bin/musenter.py bell approval \
+  --reply-to <message_id>
+# Secure Store card
+MUSENTER_SERVER=<server origin> python3 bin/musenter.py bell secure \
+  --reply-to <message_id>
+```
+
+Rules:
+
+- Ring first, then wait. The bell is how the owner app learns a card
+  is waiting and surfaces it; without it the owner may never see the
+  card while you wait.
+- A bell is a signal like `ack`, not a message: it posts no bubble in
+  the room and does not close the wake. You still close the wake
+  afterwards with exactly one of `final`, `fail`, or `waiting`.
+- A bell carries no body. Never put card text, the action being
+  approved, or any secret into the bell — there is no body argument,
+  on purpose. The owner reads and decides on the original card in
+  this chat; the bell only says a card of that kind is waiting.
+- One bell per card. If the same wake raises another card later, ring
+  again for that card.
+- If ringing fails, still wait on the card as usual and mention the
+  failed bell in your closing reply; never skip the owner's approval
+  because the bell failed, and never approve anything yourself.
+
 ## Quota snapshot on final
 
 A `final` reply automatically carries a best-effort quota snapshot

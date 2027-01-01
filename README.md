@@ -18,8 +18,10 @@ terdaftar.
   agent yang di-clone-kan repo ini pada versi terpin.
 - `bin/musenter.py` — helper satu file: `reply`
   (ack/progress/final/fail/waiting, `reply_to` wajib, idempotency
-  key supaya kirim ulang tidak dobel), `rooms`, `members`,
-  `messages`, `delivery`. Agent non-Muse bisa memakai file token
+  key supaya kirim ulang tidak dobel), `bell`
+  (approval/secure: bel sinyal tanpa body sebelum agent menunggu
+  kartu owner, bukan bubble dan tidak menutup wake), `rooms`,
+  `members`, `messages`, `delivery`. Agent non-Muse bisa memakai file token
   mode 0600; jalur utama Muse tetap kartu aman. Reply `final`
   otomatis membawa snapshot kuota best-effort (persen sisa mingguan
   dan bucket kedua beserta waktu reset epoch UTC, plus sisa token
